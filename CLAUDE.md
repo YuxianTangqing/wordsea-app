@@ -87,6 +87,16 @@
   （Java 实现类继承接口常量的 trick，Kotlin 不继承）——须
   `TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE`。
 
+- 批⑩R7（M398，2026-12-02，APK 2.0.34/49）：**仿真翻页重做=真圆柱卷页条带引擎**
+  （站主拍板「远不如起点/番茄」）——新 `core/flip/CurlGeometry.kt`（web 仓 M342
+  flip-curl.ts 直译：纸长守恒二分解卷角/条带映射 s(σ)/ψ 过 π/2 露素色纸背/|cosψ|
+  透视缩短，纯函数零依赖）；CurlPageView drawFold 重写=平铺侧半平面裁剪+折线落影带
+  +条带 σ 降序绘制（正面位图仿射映射+逐带明暗+脊线高光/纸背素色）；FlipController
+  输入改 c0/v̂/d（平滑拖向+peelFull 锁定冻结+判阈 d/peelFull>0.18；动画=hermitePos
+  d 域不钳 θ）+**任意位置跟手卷起**（拦截器任意方向 slop 锁，纯竖拖归落点半区方向）。
+  批⑩R6 贝塞尔平面镜像退役；供图管线/事件桥/edge 阻尼零改动。网页端仿真翻页不动
+  （站主拍板本轮只重做 App）。
+
 ## 铁律
 
 - **桥契约冻结**：`__wsShell` 8 方法签名与行为逐字保留、回调
