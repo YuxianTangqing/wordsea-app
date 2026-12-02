@@ -157,7 +157,6 @@ class FlipController(
         val wasReady = decl?.ready ?: false
         decl = d
         declEnabled = d.enabled
-        android.util.Log.i("FlipR8", "decl enabled=${d.enabled} ready=${d.ready} eink=${d.eink} rect=${d.cssRect}")
         if (!d.enabled) {
             // 离开阅读器/换风格：在途会话全了结（enabled=false 只在组件卸载/风格切换时
             // 发，测量窗口抖动走 ready 字段；fastForward 对 HOLD 是 no-op，故直落 finish）
@@ -212,7 +211,6 @@ class FlipController(
     fun onGestureDown(x: Float, y: Float) {
         downXLast = x
         downYLast = y
-        android.util.Log.i("FlipR8", "down ($x,$y) allowed=${interceptAllowed()}")
         startCapture()
     }
 
@@ -259,7 +257,6 @@ class FlipController(
         // 批⑩R4：预拍代际命中=零延迟直起（起手即跟手）；miss=即时亮相（纸底色）
         // +后台拍（到位换真图，绝不显示过期页帧）
         val fresh = pageBmp != null && preheatGen == pageGen
-        android.util.Log.i("FlipR8", "lock dir=$dir mode=$mode A=(${s.ax},${s.ay}) F=(${s.fx},${s.fy}) p=${s.p} fresh=$fresh")
         if (fresh) startVisual(s) else {
             s.pendingBitmap = true
             startVisualPlaceholder(s)
@@ -297,7 +294,6 @@ class FlipController(
     fun onGestureRelease(x: Float) {
         val s = session ?: return
         if (s.phase != Phase.DRAG) return
-        android.util.Log.i("FlipR8", "release x=$x p=${s.p} mode=${s.mode}")
         val w = physRect(decl ?: return).width().coerceAtLeast(1f)
         val vx = FlipDynamics.releaseFlingVelocity(s.samples, 100f)
         if (s.mode == GMode.PAGE) {
@@ -323,7 +319,6 @@ class FlipController(
     /** 批⑩R8 完成动画：F 从松手点沿直线扫向锚角 A（折线绕 A 旋转扫过全页；p→1、β→满、
      *  尾段 fade 渐出）。v0>ε 用 hermitePos（位速双连续=跟手根基），否则 easeInOutQuart */
     private fun completeF(s: Session, vx: Float) {
-        android.util.Log.i("FlipR8", "complete from F=(${s.fx},${s.fy}) dur=${FlipDynamics.completeFlipDuration(vx, s.p)}")
         s.phase = Phase.ANIM
         s.animRebound = false
         s.animFx = s.fx
@@ -333,7 +328,10 @@ class FlipController(
         s.animTx = s.ax + 0.15f * (s.animFx - s.ax)
         s.animTy = s.ay + 0.15f * (s.animFy - s.ay)
         s.animFrom = 0f
-        s.animV0 = vx.coerceAtLeast(0f)
+        // M399 量纲修正：hermite 在进度域 [0,1] 插值——松手速度 px/ms 必须除以行程
+        // 距离归一为进度/ms（此前裸喂 px/ms：pr 爆炸到 38/54、F 飞出万像素=抽搐）
+        val dist = hypot(s.animTx - s.animFx, s.animTy - s.animFy).coerceAtLeast(1f)
+        s.animV0 = (vx / dist).coerceAtLeast(0f)
         s.animTarget = 1f
         s.animDur = FlipDynamics.completeFlipDuration(vx, s.p)
         s.animStart = android.os.SystemClock.uptimeMillis()
@@ -343,7 +341,6 @@ class FlipController(
 
     /** 批⑩R8 回弹：F 沿 +t̂ 滑出自由页缘（卷曲纸长 Lc→0 页面展平）——easeOutQuint+60ms 落定 */
     private fun reboundF(s: Session, vx: Float) {
-        android.util.Log.i("FlipR8", "rebound from F=(${s.fx},${s.fy})")
         s.phase = Phase.REBOUND
         s.animRebound = true
         s.animFx = s.fx
@@ -376,10 +373,9 @@ class FlipController(
             else FlipDynamics.easeInOutQuart((elapsed / s.animDur).coerceIn(0f, 1f))
         } else {
             FlipDynamics.easeOutQuint((elapsed / s.animDur).coerceIn(0f, 1f))
-        }
+        }.coerceIn(0f, 1f) // M399：进度钳——hermite 高速段过冲截平（F 不越终点，fade 用钳后值）
         s.fx = s.animFx + (s.animTx - s.animFx) * pr
         s.fy = s.animFy + (s.animTy - s.animFy) * pr
-        if (elapsed < 50f) android.util.Log.i("FlipR8", "animFrame pr=$pr F=(${s.fx},${s.fy})")
         s.p = if (s.animRebound) {
             ((s.downNx - s.fx) / s.downNx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         } else {
