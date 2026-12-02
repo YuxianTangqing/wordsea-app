@@ -49,6 +49,37 @@ object FlipDynamics {
     /** 满抬所需拖距（页宽比例） */
     const val SOFT_EDGE_FULL_W = 0.5f
 
+    // ── M399 对角折线卷页（批⑩R8；站主「回弹/翻页动画生硬」处方=命名缓动） ──
+    /** 平铺侧绕书脊最大扭转角（度；调参旋钮——刚性整页旋转，折线处零接缝） */
+    const val FLAT_TILT_MAX_DEG = 45f
+
+    /** 回弹缓动（五次方缓出：尾段极缓=落定感，无负向过冲——纸反卷物理错误） */
+    fun easeOutQuint(x: Float): Float {
+        val c = min(1f, max(0f, x))
+        val u = 1f - c
+        return 1f - u * u * u * u * u
+    }
+
+    /** 完成翻页缓动（加速贯穿：起承松手速度、尾段顺势收） */
+    fun easeInOutQuart(x: Float): Float {
+        val c = min(1f, max(0f, x))
+        return if (c < 0.5f) 8f * c * c * c * c
+        else 1f - Math.pow((-2f * c + 2f).toDouble(), 4.0).toFloat() / 2f
+    }
+
+    /** 完成翻页时长（ms）——快甩浅角 ≈180ms、慢拖深角 ≈540ms，与拖拽态直接挂钩 */
+    fun completeFlipDuration(vx: Float, p: Float): Float {
+        val speed = clamp01(vx / 1.2f)
+        val dist = clamp01(p)
+        return (320f - 120f * speed + 180f * (1f - dist)).coerceIn(180f, 540f)
+    }
+
+    /** 回弹时长（ms）——随回程距离+速度（60ms 落定持帧由 controller 另加） */
+    fun reboundFDuration(vx: Float, distPx: Float): Float {
+        val speed = clamp01(vx / 1.2f)
+        return ((150f + 0.45f * distPx) * (1f - 0.25f * speed)).coerceIn(120f, 420f)
+    }
+
     private fun clamp01(v: Float): Float = if (v < 0f) 0f else if (v > 1f) 1f else v
 
     /** θ 安全夹取（[THETA_FLOOR, THETA_CEIL]） */

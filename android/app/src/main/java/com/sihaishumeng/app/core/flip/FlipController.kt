@@ -31,10 +31,10 @@ import org.json.JSONObject
  * 位图；「新页」=settle 事件让 web 无动画切页（被盖层盖住），卷曲露出的=WebView
  * 实时内容——html2canvas 三槽预截的老病根不存在。
  *
- * 批⑩R7（M398）：page 模式输入改真圆柱卷页 c0/v̂/d（A/F 贝塞尔退役）——c0=起手点、
- * v̂=平滑拖向（smoothPeelDir 指数平滑）、d=剥起纸长；peelFull 锁定时冻结（判阈标尺）；
- * 松手判阈=d/peelFull>0.18 或快甩；动画对 d 插值（Hermite 位速双连续，目标=1.45×
- * peelFull 出页后 fade 渐出）。edge 模式 θ 体系与快进/预拍/事件桥全部不动。
+ * 批⑩R8（M399）：page 模式输入改对角折线 A/F/p（直线折线 c0/v̂/d 退役）——A=锁定
+ * 锚角（书脊侧对角）、F=当前手指（折线实时过指、零平滑=跟手）、p=向书脊水平进度
+ * （判阈/扭转/fade 标尺）；完成动画=F 扫向 A（折线绕 A 扫过全页）；回弹=F 沿 +t̂
+ * 滑出页缘（卷曲展平）+60ms 落定。edge 模式 θ 体系与快进/预拍/事件桥全部不动。
  *
  * 物理换算=css px × web 声明 devicePixelRatio 现算 + getLocationInWindow 全父链偏移。
  * 双张复用位图（全窗+页），enabled=false/onDestroy 即 recycle。事件出口走
@@ -97,16 +97,18 @@ class FlipController(
     ) {
         var phase = Phase.DRAG
         var theta = 0f
-        // ⭐批⑩R7：真圆柱卷页输入（A/F 贝塞尔退役）：c0=起手点（页内局部坐标）、
-        // v̂=平滑拖向、d=剥起纸长（px）；peelFull=剥穿标尺（锁定时冻结）；动画对 d 插值
-        // （d=peelFull×1.45=出页）
-        var c0x = 0f; var c0y = 0f
-        var pvx = 1f; var pvy = 0f // 平滑前值（smoothPeelDir prev）
-        var cvx = 1f; var cvy = 0f // 当前平滑拖向
-        var d = 0f
-        var peelFull = 1f
-        var animTFrom = 1f
-        var animTTarget = 1f
+        // ⭐批⑩R8：对角折线输入（归一坐标=书脊在左，dir=-1 由 normX 镜像）——
+        // A=锁定锚角（书脊侧、与落点竖直半区对角）；F=当前手指（折线恒过 F 与 A，
+        // 零平滑=跟手）；p=(downNx−fx)/downNx=向书脊水平进度（判阈/β/fade 标尺）。
+        // 动画对 F 插值：完成=F 扫向 A（折线绕 A 旋转扫过全页）；回弹=F 沿 +t̂ 滑出
+        // 自由页缘（卷曲纸长 Lc→0 页面展平）。
+        var ax = 0f; var ay = 0f
+        var fx = 0f; var fy = 0f
+        var p = 0f
+        var downNx = 0f; var downNy = 0f
+        var animFx = 0f; var animFy = 0f
+        var animTx = 0f; var animTy = 0f
+        var animRebound = false
         var settled = false
         var downX = 0f
         var downY = 0f
@@ -155,6 +157,7 @@ class FlipController(
         val wasReady = decl?.ready ?: false
         decl = d
         declEnabled = d.enabled
+        android.util.Log.i("FlipR8", "decl enabled=${d.enabled} ready=${d.ready} eink=${d.eink} rect=${d.cssRect}")
         if (!d.enabled) {
             // 离开阅读器/换风格：在途会话全了结（enabled=false 只在组件卸载/风格切换时
             // 发，测量窗口抖动走 ready 字段；fastForward 对 HOLD 是 no-op，故直落 finish）
@@ -209,6 +212,7 @@ class FlipController(
     fun onGestureDown(x: Float, y: Float) {
         downXLast = x
         downYLast = y
+        android.util.Log.i("FlipR8", "down ($x,$y) allowed=${interceptAllowed()}")
         startCapture()
     }
 
@@ -235,23 +239,27 @@ class FlipController(
         s.downX = x
         s.downY = y
         session = s
-        // 批⑩R7：c0=起手点（DOWN 落点，页内局部坐标）；v̂ 初值=锁定瞬间行程方向
-        // （任意位置跟手卷起——站主拍板）；d=当前行程；peelFull 锁定时冻结
+        // 批⑩R8：A=锚角（书脊侧、与落点竖直半区对角——Harism 长对角折线；按落点选
+        // 防中途换锚跳变）；F=当前手指（任意位置跟手卷起——站主拍板，折线实时过指）；
+        // p=向书脊水平进度（锁定≈0）
         if (mode == GMode.PAGE) {
             val r = physRect(d)
-            s.c0x = (downXLast - r.left).coerceIn(0f, r.width())
-            s.c0y = (downYLast - r.top).coerceIn(0f, r.height())
-            val fx = (x - r.left).coerceIn(0f, r.width())
-            val fy = (y - r.top).coerceIn(0f, r.height())
-            val u = unitPt(Pt(fx - s.c0x, fy - s.c0y))
-            s.pvx = u.x; s.pvy = u.y
-            s.cvx = u.x; s.cvy = u.y
-            s.d = hypot((fx - s.c0x).toDouble(), (fy - s.c0y).toDouble()).toFloat()
-            s.peelFull = peelFullOf(Pt(s.c0x, s.c0y), u, r.width(), r.height())
+            val dx = normX(r, downXLast, dir)
+            val dy = normY(r, downYLast)
+            s.downNx = dx
+            s.downNy = dy
+            s.ax = 0f
+            s.ay = if (dy < r.height() / 2f) r.height() else 0f
+            val fx0 = normX(r, x, dir).coerceIn(0f, r.width())
+            val fy0 = normY(r, y).coerceIn(0f, r.height())
+            s.fx = fx0
+            s.fy = fy0
+            s.p = ((dx - fx0) / dx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         }
         // 批⑩R4：预拍代际命中=零延迟直起（起手即跟手）；miss=即时亮相（纸底色）
         // +后台拍（到位换真图，绝不显示过期页帧）
         val fresh = pageBmp != null && preheatGen == pageGen
+        android.util.Log.i("FlipR8", "lock dir=$dir mode=$mode A=(${s.ax},${s.ay}) F=(${s.fx},${s.fy}) p=${s.p} fresh=$fresh")
         if (fresh) startVisual(s) else {
             s.pendingBitmap = true
             startVisualPlaceholder(s)
@@ -268,18 +276,17 @@ class FlipController(
         s.samples.add(FlipDynamics.Sample(now(), x))
         if (s.samples.size > 16) s.samples.removeAt(0)
         if (s.mode == GMode.PAGE) {
-            // 批⑩R7：c0/v̂/d 驱动——行程方向指数平滑（折线随手势弧线自然转动无抖动）、
-            // d=拖距（拖多少卷多少）
+            // 批⑩R8：A/F/p 驱动——折线实时过当前手指（零平滑=跟手，R7 指数平滑迟滞退役）、
+            // 卷曲纸长=折线外全量（Harism 语义：小拖即大卷=页面即时响应）
             val r = physRect(d)
-            val fx = (x - r.left).coerceIn(0f, r.width())
-            val fy = (y - r.top).coerceIn(0f, r.height())
-            val u = unitPt(Pt(fx - s.c0x, fy - s.c0y))
-            val sm = smoothPeelDir(Pt(s.pvx, s.pvy), u)
-            s.pvx = sm.x; s.pvy = sm.y
-            s.cvx = sm.x; s.cvy = sm.y
-            s.d = hypot((fx - s.c0x).toDouble(), (fy - s.c0y).toDouble()).toFloat()
+            val fx0 = normX(r, x, s.dir).coerceIn(0f, r.width())
+            val fy0 = normY(r, y).coerceIn(0f, r.height())
+            s.fx = fx0
+            s.fy = fy0
+            s.p = ((s.downNx - fx0) / s.downNx.coerceAtLeast(1f)).coerceIn(0f, 1f)
             viewProvider()?.updateCurl(
-                CurlPageView.Mode.DRAG_PAGE, s.dir, s.c0x, s.c0y, sm.x, sm.y, s.d
+                CurlPageView.Mode.DRAG_PAGE, s.dir, s.ax, s.ay, s.fx, s.fy, s.p,
+                FlipDynamics.FLAT_TILT_MAX_DEG * s.p
             )
         } else {
             s.theta = FlipDynamics.softEdgeTheta(abs(x - s.downX) / (w * FlipDynamics.SOFT_EDGE_FULL_W))
@@ -290,17 +297,17 @@ class FlipController(
     fun onGestureRelease(x: Float) {
         val s = session ?: return
         if (s.phase != Phase.DRAG) return
+        android.util.Log.i("FlipR8", "release x=$x p=${s.p} mode=${s.mode}")
         val w = physRect(decl ?: return).width().coerceAtLeast(1f)
         val vx = FlipDynamics.releaseFlingVelocity(s.samples, 100f)
         if (s.mode == GMode.PAGE) {
-            // 批⑩R7：判阈=剥穿比例（d/peelFull>0.18 或快甩）——p=d/peelFull 标尺
-            val travel = currentTravel(s)
-            if (travel > 0.18f || vx > FlipDynamics.RELEASE_VX) {
+            // 批⑩R8：判阈=向书脊水平进度（p>0.18 或快甩）
+            if (s.p > 0.18f || vx > FlipDynamics.RELEASE_VX) {
                 if (!s.settled) { s.settled = true; emit("settle", s.dir, s.seq) }
                 s.cross = false
-                animateF(s, 1.45f, vx) // 出页
+                completeF(s, vx) // F 扫向锚角出页
             } else {
-                reboundF(s)
+                reboundF(s, vx)
             }
             return
         }
@@ -313,47 +320,76 @@ class FlipController(
         }
     }
 
-    /** 批⑩R7：d 动画（目标=peelFull×1.45 出页；hermite 对 d 插值；过 peelFull 后 fade 渐出） */
-    private fun animateF(s: Session, target: Float, vx: Float) {
+    /** 批⑩R8 完成动画：F 从松手点沿直线扫向锚角 A（折线绕 A 旋转扫过全页；p→1、β→满、
+     *  尾段 fade 渐出）。v0>ε 用 hermitePos（位速双连续=跟手根基），否则 easeInOutQuart */
+    private fun completeF(s: Session, vx: Float) {
+        android.util.Log.i("FlipR8", "complete from F=(${s.fx},${s.fy}) dur=${FlipDynamics.completeFlipDuration(vx, s.p)}")
         s.phase = Phase.ANIM
-        s.animTFrom = s.d
-        s.animTTarget = s.peelFull * target
+        s.animRebound = false
+        s.animFx = s.fx
+        s.animFy = s.fy
+        // M399 抽搐根治：终点停在距锚角 15% 处（F≈A 时折线退化——单位向量方向噪声
+        // 逐帧翻转=几何爆炸式抖动）；尾段 fade 完成收口
+        s.animTx = s.ax + 0.15f * (s.animFx - s.ax)
+        s.animTy = s.ay + 0.15f * (s.animFy - s.ay)
+        s.animFrom = 0f
         s.animV0 = vx.coerceAtLeast(0f)
-        s.animDur = FlipDynamics.flipDuration(vx, currentTravel(s) * FlipDynamics.THETA_CEIL)
-            .coerceIn(200f, 650f)
+        s.animTarget = 1f
+        s.animDur = FlipDynamics.completeFlipDuration(vx, s.p)
         s.animStart = android.os.SystemClock.uptimeMillis()
         viewProvider()?.show(CurlPageView.Mode.ANIM_PAGE, s.dir)
         choreographer.postFrameCallback(animFrameF)
     }
 
-    private fun reboundF(s: Session) {
+    /** 批⑩R8 回弹：F 沿 +t̂ 滑出自由页缘（卷曲纸长 Lc→0 页面展平）——easeOutQuint+60ms 落定 */
+    private fun reboundF(s: Session, vx: Float) {
+        android.util.Log.i("FlipR8", "rebound from F=(${s.fx},${s.fy})")
         s.phase = Phase.REBOUND
-        s.animTFrom = s.d
-        s.animTTarget = 0f
-        s.animDur = FlipDynamics.reboundDuration(currentTravel(s) * FlipDynamics.THETA_CEIL)
+        s.animRebound = true
+        s.animFx = s.fx
+        s.animFy = s.fy
+        val d0 = decl ?: return
+        val w = physRect(d0).width().coerceAtLeast(1f)
+        val (t, _) = foldBasis(Pt(s.ax, s.ay), Pt(s.fx, s.fy))
+        val k = (w - s.fx) / t.x.coerceAtLeast(1e-3f) + 0.35f * w
+        s.animTx = s.fx + t.x * k
+        s.animTy = s.fy + t.y * k
+        val dist = hypot(s.animTx - s.fx, s.animTy - s.fy)
+        s.animFrom = 0f
+        s.animV0 = 0f
+        s.animTarget = 1f
+        s.animDur = FlipDynamics.reboundFDuration(vx, dist)
         s.animStart = android.os.SystemClock.uptimeMillis()
         choreographer.postFrameCallback(animFrameF)
     }
 
-    private fun currentTravel(s: Session): Float =
-        (s.d / s.peelFull.coerceAtLeast(1f)).coerceIn(0f, 1f)
-
-    /** d 动画帧：hermite 对 d 插值（v̂ 冻结=折线方向随锁定时拖向） */
+    /** F 动画帧（批⑩R8）：完成=hermite/easeInOutQuart 扫向 A；回弹=easeOutQuint 滑出
+     *  页缘+60ms 落定持帧。p/β 每帧由 F 现算；无 θ 域钳制（全程 F 域插值） */
     private val animFrameF: Choreographer.FrameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         val s = session ?: return@FrameCallback
         if (s.phase != Phase.ANIM && s.phase != Phase.REBOUND) return@FrameCallback
         val elapsed = (frameTimeNanos / 1_000_000f - s.animStart).coerceIn(0f, s.animDur)
-        val dd = if (s.phase == Phase.ANIM) {
-            FlipDynamics.hermitePos(s.animTFrom, s.animV0, s.animTTarget, s.animDur, elapsed)
+        val d0 = decl ?: return@FrameCallback
+        val w = physRect(d0).width().coerceAtLeast(1f)
+        val pr = if (s.phase == Phase.ANIM) {
+            if (s.animV0 > 1e-3f) FlipDynamics.hermitePos(s.animFrom, s.animV0, s.animTarget, s.animDur, elapsed)
+            else FlipDynamics.easeInOutQuart((elapsed / s.animDur).coerceIn(0f, 1f))
         } else {
-            // 回弹：easeOutQuart d→0（负向过冲由 view 钳 0=纸落定，M342 纸颤同语义）
-            val p = (elapsed / s.animDur).coerceIn(0f, 1f)
-            s.animTFrom * (1f - Math.pow((1f - p).toDouble(), 4.0).toFloat())
+            FlipDynamics.easeOutQuint((elapsed / s.animDur).coerceIn(0f, 1f))
         }
-        s.d = dd
-        val fade = if (dd > s.peelFull) (1f - (dd - s.peelFull) / (0.45f * s.peelFull)).coerceIn(0f, 1f) else 1f
+        s.fx = s.animFx + (s.animTx - s.animFx) * pr
+        s.fy = s.animFy + (s.animTy - s.animFy) * pr
+        if (elapsed < 50f) android.util.Log.i("FlipR8", "animFrame pr=$pr F=(${s.fx},${s.fy})")
+        s.p = if (s.animRebound) {
+            ((s.downNx - s.fx) / s.downNx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        } else {
+            ((w - s.fx) / w).coerceIn(0f, 1f)
+        }
+        // 完成动画尾段 fade：F 贴近锚角（pr>0.7）渐出（回弹恒 1）
+        val fade = if (!s.animRebound) (1f - ((pr - 0.7f).coerceIn(0f, 1f) / 0.3f)) else 1f
         viewProvider()?.updateCurl(
-            CurlPageView.Mode.ANIM_PAGE, s.dir, s.c0x, s.c0y, s.cvx, s.cvy, dd, fade
+            CurlPageView.Mode.ANIM_PAGE, s.dir, s.ax, s.ay, s.fx, s.fy, s.p,
+            FlipDynamics.FLAT_TILT_MAX_DEG * s.p, fade
         )
         if (elapsed >= s.animDur) {
             if (s.phase == Phase.ANIM) {
@@ -366,7 +402,10 @@ class FlipController(
                 } else finishSession(s, notifyDone = true)
             } else {
                 if (s.settled) emit("rollback", s.dir, s.seq)
-                finishSession(s, notifyDone = true)
+                // 60ms 落定持帧再收（回弹曲线重设计件——避免生硬瞬切）
+                mainHandler.postDelayed({
+                    if (session === s && s.phase == Phase.REBOUND) finishSession(s, notifyDone = true)
+                }, 60L)
             }
         } else {
             choreographer.postFrameCallback(this.animFrameF)
@@ -375,7 +414,10 @@ class FlipController(
 
     fun onGestureCancel() {
         val s = session ?: return
-        if (s.phase == Phase.DRAG) rebound(s) // 按「未完成」处理：page 模式回卷+rollback
+        if (s.phase == Phase.DRAG) {
+            // 按「未完成」处理：page 模式回弹展平+rollback；edge 模式 θ 回弹
+            if (s.mode == GMode.PAGE) reboundF(s, 0f) else rebound(s)
+        }
         // 动画期 CANCEL（来电）：动画继续走完（不悬停）
     }
 
@@ -394,16 +436,23 @@ class FlipController(
             val s = Session(GMode.PAGE, dir, if (webSeq != 0) webSeq else ++sessionSeq, cross)
             s.settled = true // settle 在 startVisual 发
             s.phase = Phase.ANIM
-            // 批⑩R7：程序翻页=d 动画 0→peelFull×1.45（c0=起手侧角、v̂=斜向页心对角）
+            // 批⑩R8：程序翻页=A 锚书脊侧角、F 自外侧对角起沿直线扫向 A（折线扫全页；
+            // 归一坐标几何=dir 由画布镜像处理，F 域无方向分支）
             val r = physRect(d)
-            val c0 = autoCurlOrigin(dir, r.height() / 2f, r.width(), r.height())
-            val v0 = autoPeelDir(c0, r.width(), r.height())
-            s.c0x = c0.x; s.c0y = c0.y
-            s.pvx = v0.x; s.pvy = v0.y
-            s.cvx = v0.x; s.cvy = v0.y
-            s.d = 0f
-            s.peelFull = peelFullOf(c0, v0, r.width(), r.height())
-            s.animTFrom = 0f; s.animTTarget = s.peelFull * 1.45f
+            s.downNx = r.width()
+            s.downNy = r.height() / 2f
+            s.ax = 0f
+            s.ay = 0f // 与旧 autoCurlOrigin 同款缺省：tapY=h/2 → 上角
+            s.animFx = r.width()
+            s.animFy = if (s.ay == 0f) r.height() else 0f
+            s.fx = s.animFx
+            s.fy = s.animFy
+            s.animTx = s.ax + 0.15f * (s.animFx - s.ax)
+            s.animTy = s.ay + 0.15f * (s.animFy - s.ay)
+            s.animFrom = 0f
+            s.animV0 = 0f
+            s.animTarget = 1f
+            s.animRebound = false
             s.animDur = dur.coerceIn(200f, 650f)
             s.animStart = 0L // 哨兵：startVisual 起表
             session = s
@@ -435,6 +484,13 @@ class FlipController(
     // ══ 内部 ══
 
     private fun now(): Float = android.os.SystemClock.uptimeMillis().toFloat()
+
+    /** 批⑩R8 归一坐标（书脊在左，几何单条代码路径）：dir=1 书脊=左缘直减；dir=-1
+     *  书脊=右缘 → x 镜像（w−x）。渲染侧画布镜像负责还原。 */
+    private fun normX(r: RectF, x: Float, dir: Int): Float =
+        if (dir == 1) x - r.left else r.right - x
+
+    private fun normY(r: RectF, y: Float): Float = y - r.top
 
     /** cssRect → 窗口物理 px（css × webView.scale × density 现算 + getLocationInWindow
      *  含全父链偏移——getBoundingClientRect 相对视口（scroll 已扣），视口原点=WebView
@@ -471,7 +527,8 @@ class FlipController(
         )
         if (s.mode == GMode.PAGE) {
             view.updateCurl(
-                CurlPageView.Mode.DRAG_PAGE, s.dir, s.c0x, s.c0y, s.cvx, s.cvy, s.d
+                CurlPageView.Mode.DRAG_PAGE, s.dir, s.ax, s.ay, s.fx, s.fy, s.p,
+                FlipDynamics.FLAT_TILT_MAX_DEG * s.p
             )
         }
     }
@@ -493,12 +550,13 @@ class FlipController(
                 )
                 if (s.mode == GMode.PAGE) {
                     view.updateCurl(
-                        CurlPageView.Mode.DRAG_PAGE, s.dir, s.c0x, s.c0y, s.cvx, s.cvy, s.d
+                        CurlPageView.Mode.DRAG_PAGE, s.dir, s.ax, s.ay, s.fx, s.fy, s.p,
+                        FlipDynamics.FLAT_TILT_MAX_DEG * s.p
                     )
                 }
             }
             Phase.ANIM -> {
-                // program 会话（animStart 哨兵 0）：起表+入场帧（page=卷页 d 帧；edge=θ 帧）
+                // program 会话（animStart 哨兵 0）：起表+入场帧（page=F 帧；edge=θ 帧）
                 if (s.animStart == 0L) {
                     s.animStart = android.os.SystemClock.uptimeMillis()
                     if (s.mode == GMode.PAGE) choreographer.postFrameCallback(animFrameF)
@@ -507,7 +565,8 @@ class FlipController(
                 if (s.mode == GMode.PAGE) {
                     view.show(CurlPageView.Mode.ANIM_PAGE, s.dir)
                     view.updateCurl(
-                        CurlPageView.Mode.ANIM_PAGE, s.dir, s.c0x, s.c0y, s.cvx, s.cvy, s.d
+                        CurlPageView.Mode.ANIM_PAGE, s.dir, s.ax, s.ay, s.fx, s.fy, s.p,
+                        FlipDynamics.FLAT_TILT_MAX_DEG * s.p
                     )
                 } else view.show(animMode(s), s.dir)
             }
