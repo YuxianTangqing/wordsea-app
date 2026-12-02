@@ -228,8 +228,12 @@ android {
         //   图后台下载压缩≤32KB）+ QqShare（shareToQQ/shareToQzone 网络图自抓）+
         //   WXEntryActivity 收 SendMessageToWX.Resp 静默；web 侧随 web 2.0.41 同批
         //   （特征探测老 APK 无桥回落复制）。⭐同上：自更新链按 versionName 比较必须升名。
-        versionCode = 48
-        versionName = "2.0.33"
+        // M398 2.0.34 (49)：仿真翻页重做=真圆柱卷页条带引擎（CurlGeometry=web M342
+        //   flip-curl 直译；批⑩R6 贝塞尔平面镜像退役——站主拍板「远不如起点/番茄」）。
+        //   任意位置跟手卷起（拦截器任意方向 slop 锁）+纸背/动态投影/脊线高光；
+        //   供图管线/事件桥/edge 阻尼零改动。⭐同上：自更新链按 versionName 比较必须升名。
+        versionCode = 49
+        versionName = "2.0.34"
     }
 
     signingConfigs {

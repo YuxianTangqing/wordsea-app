@@ -1,7 +1,8 @@
 package com.sihaishumeng.app.core.flip
-import kotlin.math.cos
+import kotlin.math.atan2
 import kotlin.math.hypot
-import kotlin.math.sin
+import kotlin.math.max
+import kotlin.math.min
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -17,19 +18,20 @@ import android.graphics.Shader
 import android.view.View
 
 /**
- * 批⑩R6 仿真翻页盖层（经典 PageWidget 贝塞尔几何——Android 阅读器标准范式）。
+ * 批⑩R7（M398）仿真翻页盖层——真圆柱卷页条带引擎（站主拍板重做：起点/番茄式
+ * 「纸贴着手指卷起来」；批⑩R6 贝塞尔平面镜像退役——2D 反射没有曲面/纸背/动态投影，
+ * 观感差到极致的根因）。
  *
- * 形态：A=起翻角、F=手指点；折痕=过 AF 中点 G 的垂线，弧化为两段二次贝塞尔
- * （E→quad(D)→M→quad(I)→H，弧顶向 A 侧内凹=纸的弯曲感，凹深随 |AF| 变化）；
- * 折痕 A 侧=翻起区——**当前页位图沿折线反射镜像+暗化**（背面=镜像内容，旧
- * 条带卷筒的素色纸背随范式退役）；另一侧=未翻区（原样位图，靠绘制序天然分界
- * ——先画整页再画翻起区镜像盖住，全程只用 INTERSECTION 裁剪：硬件加速 Canvas
- * 不支持 Region.Op.DIFFERENCE）。双投影：底页投影=折痕弧 stroke 渐变（行程越
- * 深越浓）；背面暗化=透光衰减。
+ * 几何=CurlGeometry（web M342 flip-curl.ts 直译）：折线过手指 F ⊥ 拖向 v̂；纸长守恒
+ * 解卷角；条带映射 s(σ) 卷起/翻折/透视缩短。绘制序：
+ * ①平铺侧位图（(X−F)·v̂≥0 半平面裁剪）→ ②折线落影带（0..shadowW 渐变）→
+ * ③条带 σ 降序（翻折面盖住卷起面）：ψ≤π/2 正面=源带位图仿射映射+逐带明暗+脊线高光；
+ * ψ>π/2 纸背=素色纸面（迎光亮度）。逐带变换链=clip(源带多边形)→translate(F)→
+ * rotate(−ang)→scale(k,1)→translate(tx)——k=(sb−sa)/(b−a) 含翻折负值镜像；搭缝外扩
+ * CURL_SEAM_PX 防发丝缝。
  *
- * 透明洞模型不变：盖层只画纸相关内容，未覆盖处透出 WebView 实时新页；动画终态
- * =F 出页+尾段 alpha 渐出→撤层零跳变。跨章 hold 同前。onTouchEvent 恒 false
- * （M214 快进链）。eink=无渐变无暗化。
+ * 透明洞模型不变：盖层只画纸相关内容，未覆盖处透出 WebView 实时新页；动画终态=d
+ * 出页+尾段 alpha 渐出→撤层零跳变。跨章 hold、edge 章缘阻尼同前。eink=零光影零渐变。
  */
 class CurlPageView(context: Context) : View(context) {
 
@@ -38,9 +40,7 @@ class CurlPageView(context: Context) : View(context) {
     private val shadowPaint = Paint()
     private val camera = Camera()
     private val camMatrix = Matrix()
-    private val reflectMatrix = Matrix()
-    private val foldPath = Path()
-    private val liftPath = Path()
+    private val bandPath = Path()
     private val pageRectF = RectF()
 
     // ── 会话绘制态（FlipController 驱动） ──
@@ -59,12 +59,13 @@ class CurlPageView(context: Context) : View(context) {
         private set
     internal var dir = 1
         private set
-    /** 贝塞尔输入：起翻角 A 与手指 F（页内局部坐标） */
-    private var ax = 0f
-    private var ay = 0f
-    private var fx = 0f
-    private var fy = 0f
-    /** 终态渐出（动画尾段 F 出页后 alpha 收零=撤层零跳变） */
+    /** 卷页输入：起手点 c0 与平滑拖向 v̂（页内局部坐标）+ 剥起纸长 d（px） */
+    private var c0x = 0f
+    private var c0y = 0f
+    private var vx = 1f
+    private var vy = 0f
+    private var peelD = 0f
+    /** 终态渐出（动画尾段 d 出页后 alpha 收零=撤层零跳变） */
     private var fadeAlpha = 1f
 
     enum class Mode { HIDDEN, DRAG_PAGE, DRAG_EDGE, ANIM_PAGE, ANIM_EDGE, HOLD }
@@ -93,14 +94,24 @@ class CurlPageView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** F 驱动更新（贝塞尔几何输入=A/F；θ 条带体系随卷筒退役） */
-    fun updateF(mode: Mode, dir: Int, ax: Float, ay: Float, fx: Float, fy: Float, fade: Float = 1f) {
+    /** 卷页驱动更新（批⑩R7：c0/v̂/d——A/F 贝塞尔输入随 R6 退役） */
+    fun updateCurl(
+        mode: Mode,
+        dir: Int,
+        c0x: Float,
+        c0y: Float,
+        vx: Float,
+        vy: Float,
+        d: Float,
+        fade: Float = 1f,
+    ) {
         this.mode = mode
         this.dir = dir
-        this.ax = ax
-        this.ay = ay
-        this.fx = fx
-        this.fy = fy
+        this.c0x = c0x
+        this.c0y = c0y
+        this.vx = vx
+        this.vy = vy
+        this.peelD = max(0f, d)
         this.fadeAlpha = fade
         invalidate()
     }
@@ -118,7 +129,7 @@ class CurlPageView(context: Context) : View(context) {
             Mode.HIDDEN -> return
             Mode.HOLD -> { drawHoldFrame(canvas); return }
             Mode.DRAG_EDGE, Mode.ANIM_EDGE -> { drawEdge(canvas); return }
-            else -> drawFold(canvas)
+            else -> drawCurl(canvas)
         }
     }
 
@@ -165,8 +176,8 @@ class CurlPageView(context: Context) : View(context) {
                 (opacity * 255).toInt().shl(24), Color.TRANSPARENT, Shader.TileMode.CLAMP
             )
             canvas.drawRect(
-                kotlin.math.min(fromX, fromX + pageW * scale), pageY,
-                kotlin.math.max(fromX, fromX + pageW * scale), pageY + pageH, shadowPaint
+                min(fromX, fromX + pageW * scale), pageY,
+                max(fromX, fromX + pageW * scale), pageY + pageH, shadowPaint
             )
             shadowPaint.shader = null
         }
@@ -182,143 +193,16 @@ class CurlPageView(context: Context) : View(context) {
 
     private fun dirSign(): Float = if (dir == 1) 1f else -1f
 
-    // ══ page 模式：贝塞尔折页（批⑩R6 几何内核） ══
+    // ══ page 模式：真圆柱卷页条带引擎（批⑩R7 几何内核） ══
 
-    /**
-     * 折痕几何（页内局部坐标，(0,0)=页左上）：
-     * - A=起翻角、F=手指（F 钳入页矩形）
-     * - G=AF 中点；n=AF 垂线方向（指向远离 A 侧）
-     * - 折痕直线（过 G 方向 n）与页边界交点 E/H（近竖直垂线交上下边，否则交左右边）
-     * - 弧顶 M=G+(F−G)×0.30（向 A 侧收=弧内凹；凹深随行程变化=弯曲感）
-     * - 控制点 D/I=E-M / M-H 中点向 A 侧偏 35%
-     * - liftPath=折痕弧+沿边界经 A 角回 E 的闭合区（翻起区）
-     */
-    private fun computeFold(): FloatArray {
-        val w = pageW
-        val h = pageH
-        val px = fx.coerceIn(0f, w)
-        val py = fy.coerceIn(0f, h)
-        val dx = px - ax
-        val dy = py - ay
-        val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(0.001f)
-        val gx = (ax + px) / 2f
-        val gy = (ay + py) / 2f
-        var nx = -dy / len
-        var ny = dx / len
-        if (nx * (gx - ax) + ny * (gy - ay) > 0) { /* n 远离 A ✓ */ } else { nx = -nx; ny = -ny }
-        val eps = 0.0001f
-        val eX: Float; val eY: Float; val hX: Float; val hY: Float
-        if (kotlin.math.abs(ny) > eps) {
-            eX = (gx - (gy / ny) * nx).coerceIn(-w, 2 * w); eY = 0f
-            hX = (gx + ((h - gy) / ny) * nx).coerceIn(-w, 2 * w); hY = h
-        } else {
-            eX = 0f; eY = (gy - (gx / nx) * ny).coerceIn(-h, 2 * h)
-            hX = w; hY = (gy + ((w - gx) / nx) * ny).coerceIn(-h, 2 * h)
-        }
-        val sag = 0.30f
-        val mx = gx + (px - gx) * sag
-        val my = gy + (py - gy) * sag
-        fun ctrl(ex: Float, ey: Float, mx0: Float, my0: Float): FloatArray {
-            val cx = (ex + mx0) / 2f + (ax - (ex + mx0) / 2f) * 0.35f
-            val cy = (ey + my0) / 2f + (ay - (ey + my0) / 2f) * 0.35f
-            return floatArrayOf(cx, cy)
-        }
-        val d = ctrl(eX, eY, mx, my)
-        val ii = ctrl(hX, hY, mx, my)
-        val ext = 6f
-        foldPath.reset()
-        foldPath.moveTo(eX - nx * ext, eY - ny * ext)
-        foldPath.quadTo(d[0], d[1], mx, my)
-        foldPath.quadTo(ii[0], ii[1], hX + nx * ext, hY + ny * ext)
-        // 翻起区：折痕弧 + 沿页边界经 A 角回到 E
-        liftPath.reset()
-        liftPath.moveTo(eX, eY)
-        liftPath.quadTo(d[0], d[1], mx, my)
-        liftPath.quadTo(ii[0], ii[1], hX, hY)
-        if (hY >= h - 0.5f && eY <= 0.5f) {
-            // E 在上边、H 在下边：经 A 角的竖边闭合
-            if (ax > w / 2f) { liftPath.lineTo(w, h); liftPath.lineTo(w, 0f) }
-            else { liftPath.lineTo(0f, h); liftPath.lineTo(0f, 0f) }
-        } else if (hX >= w - 0.5f && eX <= 0.5f) {
-            // E 在左边、H 在右边：经 A 角的横边闭合
-            if (ay > h / 2f) { liftPath.lineTo(w, h); liftPath.lineTo(0f, h) }
-            else { liftPath.lineTo(w, 0f); liftPath.lineTo(0f, 0f) }
-        } else {
-            liftPath.lineTo(ax, ay) // 退化（F 近对角线）：直连 A
-        }
-        liftPath.close()
-        return floatArrayOf(gx, gy, nx, ny, len)
-    }
-
-    /** 2D 反射矩阵：沿过 (gx,gy)、方向单位向量 (nx,ny) 的直线镜像 */
-    private fun reflectOverLine(gx: Float, gy: Float, nx: Float, ny: Float) {
-        val a = nx * nx - ny * ny
-        val b = 2f * nx * ny
-        reflectMatrix.setValues(
-            floatArrayOf(
-                a, b, gx - a * gx - b * gy,
-                b, -a, gy - b * gx + a * gy,
-                0f, 0f, 1f,
-            )
-        )
-    }
-
-    private fun drawFold(canvas: Canvas) {
-        val w = pageW
-        val h = pageH
-        if (w <= 0f || h <= 0f) return
-        val geo = computeFold()
-        val bmp = bitmap
-        val px = fx.coerceIn(0f, w)
-        val py = fy.coerceIn(0f, h)
-        val diag = hypot(w.toDouble(), h.toDouble()).toFloat()
-        val travel = (hypot((px - ax).toDouble(), (py - ay).toDouble()).toFloat() / diag).coerceIn(0f, 1f)
-
-        canvas.save()
-        canvas.translate(pageX, pageY)
-        canvas.saveLayerAlpha(pageRectF, (fadeAlpha * 255).toInt().coerceIn(0, 255), Canvas.ALL_SAVE_FLAG)
-
-        // ── 1. 整页原样（未翻区：翻起区将被镜像背面覆盖——硬件加速 Canvas 不支持
-        //    Region.Op.DIFFERENCE，用绘制序天然分界） ──
-        if (bmp != null) canvas.drawBitmap(bmp, null, pageRectF, paint)
-        else { backPaint.color = bgColor; canvas.drawRect(pageRectF, backPaint) }
-
-        // ── 2. 翻起区背面：位图沿折痕反射镜像 + 暗化（背面=镜像内容） ──
-        if (bmp != null) {
-            reflectOverLine(geo[0], geo[1], geo[2], geo[3])
-            canvas.save()
-            canvas.clipPath(liftPath)
-            canvas.concat(reflectMatrix)
-            canvas.drawBitmap(bmp, null, pageRectF, paint)
-            canvas.restore()
-            canvas.save()
-            canvas.clipPath(liftPath)
-            if (!einkMode) { backPaint.color = 0x52000000; canvas.drawRect(pageRectF, backPaint) }
-            canvas.restore()
-        } else {
-            canvas.save()
-            canvas.clipPath(liftPath)
-            backPaint.color = if (einkMode) bgColor else dimColor(bgColor, 0.32f)
-            canvas.drawRect(pageRectF, backPaint)
-            canvas.restore()
-        }
-
-        // ── 3. 底页投影：折痕弧 stroke 渐变（A→F 方向，行程越深越浓） ──
-        if (!einkMode && travel > 0.03f) {
-            shadowPaint.shader = LinearGradient(
-                ax, ay, px, py,
-                Color.TRANSPARENT, (kotlin.math.min(0.38f, 0.12f + travel * 0.5f) * 255).toInt().shl(24),
-                Shader.TileMode.CLAMP
-            )
-            shadowPaint.style = Paint.Style.STROKE
-            shadowPaint.strokeWidth = w * 0.14f
-            canvas.drawPath(foldPath, shadowPaint)
-            shadowPaint.style = Paint.Style.FILL
-            shadowPaint.shader = null
-        }
-
-        canvas.restore() // alpha layer
-        canvas.restore()
+    private fun polyToPath(poly: List<Pt>?): Path? {
+        if (poly == null) return null
+        val p = bandPath
+        p.reset()
+        p.moveTo(poly[0].x, poly[0].y)
+        for (i in 1 until poly.size) p.lineTo(poly[i].x, poly[i].y)
+        p.close()
+        return p
     }
 
     private fun dimColor(c: Int, f: Float): Int = Color.rgb(
@@ -326,4 +210,118 @@ class CurlPageView(context: Context) : View(context) {
         (Color.green(c) * (1 - f)).toInt(),
         (Color.blue(c) * (1 - f)).toInt(),
     )
+
+    /** 纸背素色：bgColor × 亮度（0..1） */
+    private fun paperBackColor(shade: Float): Int = Color.rgb(
+        (Color.red(bgColor) * shade).toInt().coerceIn(0, 255),
+        (Color.green(bgColor) * shade).toInt().coerceIn(0, 255),
+        (Color.blue(bgColor) * shade).toInt().coerceIn(0, 255),
+    )
+
+    private fun drawCurl(canvas: Canvas) {
+        val w = pageW
+        val h = pageH
+        if (w <= 0f || h <= 0f) return
+        val bmp = bitmap
+        val d = peelD
+        val vu = unitPt(Pt(vx, vy))
+        val c0 = Pt(c0x.coerceIn(0f, w), c0y.coerceIn(0f, h))
+        val peelFull = peelFullOf(c0, vu, w, h)
+        val g = curlGeom(c0, vu, d, w, peelFull)
+
+        canvas.save()
+        canvas.translate(pageX, pageY)
+        canvas.saveLayerAlpha(pageRectF, (fadeAlpha * 255).toInt().coerceIn(0, 255), Canvas.ALL_SAVE_FLAG)
+
+        if (d < 1f) {
+            // 平铺帧（未起卷）：整页原样
+            if (bmp != null) canvas.drawBitmap(bmp, null, pageRectF, paint)
+            else { backPaint.color = bgColor; canvas.drawRect(pageRectF, backPaint) }
+            canvas.restore()
+            canvas.restore()
+            return
+        }
+
+        val angRad = atan2(vu.y.toDouble(), vu.x.toDouble()).toFloat()
+        val angDeg = Math.toDegrees(angRad.toDouble()).toFloat()
+        val oversize = w + h // 变换系填充矩形尺寸（clip 已限界，超画无害）
+
+        // ── ① 平铺侧（(X−F)·v̂ ≥ 0）：位图按半平面裁剪 ──
+        val flatPoly = clipPageBand(g, w, h, 0f, Float.MAX_VALUE)
+        val flatPath = polyToPath(flatPoly)
+        if (flatPath != null) {
+            canvas.save()
+            canvas.clipPath(flatPath)
+            if (bmp != null) canvas.drawBitmap(bmp, null, pageRectF, paint)
+            else { backPaint.color = bgColor; canvas.drawRect(pageRectF, backPaint) }
+            canvas.restore()
+        }
+
+        // ── ② 掀页落影带（0 ≤ proj ≤ shadowW；随卷筒位置实时走） ──
+        if (!einkMode) {
+            val shadowPoly = clipPageBand(g, w, h, 0f, w * CURL_SHADOW_W)
+            val shadowPath = polyToPath(shadowPoly)
+            if (shadowPath != null) {
+                shadowPaint.shader = LinearGradient(
+                    g.f.x, g.f.y, g.f.x + vu.x * w * CURL_SHADOW_W, g.f.y + vu.y * w * CURL_SHADOW_W,
+                    (min(0.38f, 0.15f + g.p * 0.3f) * 255).toInt().shl(24), Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+                canvas.save()
+                canvas.clipPath(shadowPath)
+                canvas.drawRect(pageRectF, shadowPaint)
+                canvas.restore()
+                shadowPaint.shader = null
+            }
+        }
+
+        // ── ③ 条带 σ 降序（翻折面盖住卷起面） ──
+        val stripPx = if (einkMode) CURL_STRIP_PX_EINK else CURL_STRIP_PX
+        val strips = stripPlan(g, stripPx)
+        for (idx in strips.indices.reversed()) {
+            val st = strips[idx]
+            if (st.skip) continue
+            // 搭缝外扩：源带 [a−s, b+s]（a 钳 ≥0）、目标带同向各扩 seam
+            val seam = CURL_SEAM_PX
+            val sgn = if (st.sb >= st.sa) 1f else -1f
+            val aE = max(0f, st.a - seam)
+            val bE = st.b + seam
+            val saE = st.sa - sgn * seam
+            val sbE = st.sb + sgn * seam
+            val k = if (bE - aE > 1e-4f) (sbE - saE) / (bE - aE) else 1f
+            val tx = saE + bE * k
+            val bandPoly = clipPageBand(g, w, h, -bE, -aE)
+            val bandPath0 = polyToPath(bandPoly)
+            if (bandPath0 == null) continue
+            canvas.save()
+            canvas.clipPath(bandPath0)
+            canvas.translate(g.f.x, g.f.y)
+            canvas.rotate(-angDeg)
+            canvas.scale(k, 1f)
+            canvas.translate(tx, 0f)
+            if (st.psi <= PI_F / 2f) {
+                // 正面：源带位图（翻折前仅正面条带画位图）
+                if (bmp != null) canvas.drawBitmap(bmp, 0f, 0f, paint)
+                else { backPaint.color = bgColor; canvas.drawRect(pageRectF, backPaint) }
+                if (!einkMode) {
+                    // 逐带明暗：正面压暗（脊线最暗）
+                    backPaint.color = ((1f - st.shade) * 255).toInt().shl(24)
+                    canvas.drawRect(-oversize, -oversize, 2 * oversize, 2 * oversize, backPaint)
+                    // 脊线高光带
+                    if (st.psi >= CURL_SPINE_LO && st.psi <= CURL_SPINE_HI) {
+                        backPaint.color = (CURL_SPINE_A * 255).toInt().shl(24) or 0xFFFFFF
+                        canvas.drawRect(-oversize, -oversize, 2 * oversize, 2 * oversize, backPaint)
+                    }
+                }
+            } else {
+                // 纸背：素色纸面（迎光亮度）
+                backPaint.color = paperBackColor(if (einkMode) 1f else st.shade)
+                canvas.drawRect(-oversize, -oversize, 2 * oversize, 2 * oversize, backPaint)
+            }
+            canvas.restore()
+        }
+
+        canvas.restore() // alpha layer
+        canvas.restore()
+    }
 }

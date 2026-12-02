@@ -68,6 +68,16 @@ object FlipDynamics {
         return clampTheta(theta)
     }
 
+    /** 批⑩R7：同款 Hermite 但不钳 θ 域（卷页 d 域动画用——d 是 px 量纲，超 170 合法） */
+    fun hermitePos(from: Float, v0: Float, target: Float, dur: Float, t: Float): Float {
+        val d = max(1f, dur)
+        val x = min(max(t, 0f), d)
+        val delta = target - from
+        val a = (v0 * d - 2f * delta) / (d * d * d)
+        val b = (3f * delta - 2f * v0 * d) / (d * d)
+        return from + v0 * x + b * x * x + a * x * x * x
+    }
+
     /** 回弹总时长（随 θ0；soft-curl reboundStretch 拉长=绵感） */
     fun reboundDuration(theta0: Float): Float =
         (110f + 0.95f * theta0 + REBOUND_SETTLE_MS) * REBOUND_STRETCH

@@ -10,13 +10,13 @@ import android.widget.FrameLayout
  * 零改动，SwipeRefreshLayout mTarget=本容器单子不变）。
  *
  * 拦截模式=ViewPager 经典：DOWN 放行（WebView 正常收到，web 侧 onDown 因 native 接管态
- * 早退无拖拽态）；MOVE 横向主导超 touchSlop 才 onInterceptTouchEvent=true 抢占（WebView
- * 收 ACTION_CANCEL 落空），随后手势流进本层 onTouchEvent 转发 controller。竖向主导=本
- * 手势放弃（滚动/下拉刷新归 WebView/SwipeRefreshLayout）；拦截瞬间
+ * 早退无拖拽态）；MOVE 超阈值才 onInterceptTouchEvent=true 抢占（WebView 收
+ * ACTION_CANCEL 落空），随后手势流进本层 onTouchEvent 转发 controller；拦截瞬间
  * requestDisallowInterceptTouchEvent 防 SwipeRefreshLayout 抢斜拉。
  *
- * 水平意图锁 |dx|·1.2 ≥ |dy| 与 web PagedReader2 soft-curl 锁同款（对角拖成立、纯竖滑
- * 出局）。模式判定（page/edge/rubber）在 controller——读声明缓存纯本地，零桥往返。
+ * 批⑩R7 任意位置跟手卷起（站主拍板）：角热区=6px 任意方向即锁（捏页角）；其余=
+ * 任意方向超 touchSlop 即锁（翻页模式无滚动无 PTR〔data-reader-fixedview 已豁免〕，
+ * 纯竖拖归落点半区方向）。模式判定（page/edge）在 controller——读声明缓存纯本地零桥往返。
  */
 class FlipInterceptorLayout(
     context: Context,
@@ -28,7 +28,6 @@ class FlipInterceptorLayout(
     private var activePointerId = -1
     private var downX = 0f
     private var downY = 0f
-    private var gaveUp = false
     /** 批⑩R5：DOWN 落点在角部捏起热区（轻拖任意方向 6px 即锁） */
     private var cornerHot = false
 
@@ -48,40 +47,42 @@ class FlipInterceptorLayout(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 tracking = false
-                gaveUp = false
                 activePointerId = ev.getPointerId(0)
                 downX = ev.x
                 downY = ev.y
                 // 批⑩R5 角部捏起：落点在角热区=记标记（MOVE 段降阈锁）
                 cornerHot = controller.inCornerHot(ev.x, ev.y)
-                // 投机拍照（enabled&&ready 才发起；手势未成立即弃）
-                if (controller.interceptAllowed()) controller.onGestureDown()
+                // 投机拍照 + DOWN 落点记录（c0=起手点——批⑩R7 任意位置卷起）
+                if (controller.interceptAllowed()) controller.onGestureDown(ev.x, ev.y)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (tracking || gaveUp || !controller.interceptAllowed()) return false
+                if (tracking || !controller.interceptAllowed()) return false
                 val idx = ev.findPointerIndex(activePointerId)
                 if (idx < 0) return false
                 val dx = ev.getX(idx) - downX
                 val dy = ev.getY(idx) - downY
-                // 批⑩R5：角热区=任意方向 6px 即锁（捏页角）；常规=横向主导超 slop
+                // 批⑩R5：角热区=任意方向 6px 即锁（捏页角）；角位定方向（起点语义：
+                // 捏右角=翻下一页/左角=上一页，拖向不反转）
                 if (cornerHot) {
                     if (Math.hypot(dx.toDouble(), dy.toDouble()).toFloat() > 6f) {
                         tracking = true
                         parent?.requestDisallowInterceptTouchEvent(true)
-                        // 角位定方向（起点语义：捏右角=翻下一页/左角=上一页，拖向不反转）
                         controller.setCornerHint(cornerHot, downY)
-                        controller.onGestureLock(if (downX > width / 2f) 1 else -1, downX)
+                        controller.onGestureLock(if (downX > width / 2f) 1 else -1, ev.getX(idx), ev.getY(idx))
                         return true
                     }
                     return false
                 }
-                if (Math.abs(dx) > touchSlop && Math.abs(dx) * 1.2f >= Math.abs(dy)) {
+                // 批⑩R7 任意位置跟手卷起（站主拍板：起点/番茄同款）：任意方向超 slop 即锁
+                // ——方向=水平主导取拖向（左拖=下一页/右拖=上一页）、纯竖拖取落点半区
+                if (Math.hypot(dx.toDouble(), dy.toDouble()).toFloat() > touchSlop) {
+                    val dir = if (Math.abs(dx) >= Math.abs(dy)) (if (dx < 0f) 1 else -1)
+                    else (if (downX > width / 2f) 1 else -1)
                     tracking = true
                     parent?.requestDisallowInterceptTouchEvent(true)
-                    controller.onGestureLock(if (dx < 0f) 1 else -1, ev.getX(idx))
+                    controller.onGestureLock(dir, ev.getX(idx), ev.getY(idx))
                     return true
                 }
-                if (Math.abs(dy) > touchSlop) gaveUp = true
             }
             MotionEvent.ACTION_CANCEL -> {
                 if (tracking) controller.onGestureCancel()
